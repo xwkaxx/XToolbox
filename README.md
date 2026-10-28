@@ -21,7 +21,9 @@ XToolbox 使用 C++、Dear ImGui 和 DirectX 11 构建，目标是提供统一�
 - 已通过 Git Submodule 接入 Dear ImGui。
 - 已配置 ImGui 静态库及 Win32、DirectX 11 后端。
 - 已能够编译运行并显示 ImGui 示例界面。
-- 工具选择界面和具体工具功能尚未实现。
+- 已接入独立串口工具与 ServoTool 伺服上位机入口。
+- ServoTool 首期提供基于 ImGui / ImPlot 的软件示波器，使用说明见 [ServoTool/README.md](ServoTool/README.md)。
+- 已接入独立 CMakeForge：扫描 ARM 工程并生成 CMake、8 种优化预设、VS Code 和调试器配置，使用及回归测试说明见 [CMakeForge/README.md](CMakeForge/README.md)。
 
 ### 开发环境
 
@@ -69,7 +71,11 @@ Build/bin/x64/Debug/XToolbox.exe
 
 当前启动后显示 ImGui 示例界面，不会自动创建控制台窗口。
 
+工具选择窗口的 `CMakeForge` 按钮会启动同目录的 `CMakeForge.exe`；也可以将 CMakeForge 设为启动项目或直接运行 `Build/bin/x64/Debug/CMakeForge.exe`。构建 XToolbox 时会同时构建 CMakeForge。该工具与现有项目共用 ImGui 静态库、中文字体、v145 工具集和 C++17 配置；独立分发时保留 EXE 旁的 `assets/fonts/`。
+
 ### 目录结构
+
+测试源码和入口脚本集中在 `Temp/tests/<项目>/`，生成的工程、可执行文件、配置和日志集中在 `Temp/runs/<项目>/`；其他 AI 临时文件也放在根目录的 `Temp/`。整个目录被 Git 忽略，不随仓库克隆提供。可以整体删除 `Temp`，其中的本地测试代码和脚本也会一并删除；正式程序的构建与运行不依赖此目录。
 
 ```text
 XToolbox/
@@ -77,9 +83,12 @@ XToolbox/
 ├─ main.cpp           程序入口、窗口及渲染循环
 ├─ XToolbox/          主程序项目文件
 ├─ ImGui/             ImGui 静态库项目文件
+├─ CMakeForge/        ARM CMake 工程生成器、设置与平台对话框
+├─ ServoTool/         伺服上位机（首期：软件示波器）
 ├─ ThirdParty/
 │  └─ imgui/          Dear ImGui 子模块
 ├─ Build/             编译产物，不纳入版本管理
+├─ Temp/              本地测试代码、脚本、产物及 AI 临时文件，不纳入 Git
 ├─ .gitmodules        子模块配置
 ├─ .gitignore         Git 忽略规则
 └─ README.md          项目说明
@@ -126,7 +135,9 @@ The project is currently in its initial setup phase.
 - Dear ImGui integrated as a Git submodule.
 - ImGui static library and Win32/DirectX 11 backends configured.
 - Application builds and displays the ImGui example interface.
-- The tool selection interface and individual tools are not yet implemented.
+- The launcher opens the serial tool and the independent ServoTool application.
+- ServoTool includes an ImGui / ImPlot software oscilloscope; see [ServoTool/README.md](ServoTool/README.md).
+- The independent CMakeForge app scans ARM projects and generates CMake files, eight optimization presets, VS Code settings, and debugger configurations; see [CMakeForge/README.md](CMakeForge/README.md).
 
 ### Development Requirements
 
@@ -175,7 +186,11 @@ Build/bin/x64/Debug/XToolbox.exe
 
 The application currently displays the ImGui example interface without automatically opening a console window.
 
+Select `CMakeForge` in the launcher, set CMakeForge as the startup project, or run `Build/bin/x64/Debug/CMakeForge.exe` directly. Building XToolbox also builds CMakeForge. It shares the existing ImGui library, Chinese font, v145 toolset, and C++17 configuration. Keep `assets/fonts/` beside the executable when distributing it.
+
 ### Project Structure
+
+Local test sources and entry scripts belong in `Temp/tests/<project>/`, while generated projects, executables, settings, and logs belong in `Temp/runs/<project>/`. Other AI scratch files also stay under the root `Temp/` directory. The entire directory is ignored by Git and is not included in a clone. Deleting it also removes the local test code and scripts; building and running the applications does not depend on it.
 
 ```text
 XToolbox/
@@ -183,9 +198,12 @@ XToolbox/
 ├─ main.cpp           Application entry, window, and rendering loop
 ├─ XToolbox/          Main application project files
 ├─ ImGui/             ImGui static library project files
+├─ CMakeForge/        ARM CMake generator, settings, and platform dialogs
+├─ ServoTool/         Servo host application (software oscilloscope first)
 ├─ ThirdParty/
 │  └─ imgui/          Dear ImGui submodule
 ├─ Build/             Build artifacts, excluded from version control
+├─ Temp/              Local tests, scripts, artifacts, and AI scratch files; excluded from Git
 ├─ .gitmodules        Submodule configuration
 ├─ .gitignore         Git ignore rules
 └─ README.md          Project documentation

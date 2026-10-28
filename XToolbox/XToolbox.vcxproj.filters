@@ -21,9 +21,24 @@
     <ClCompile Include="launcher_ui.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="..\ThirdParty\implot\implot.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ThirdParty\implot\implot_items.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ThirdParty\implot\implot_demo.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="launcher_ui.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ThirdParty\implot\implot.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ThirdParty\implot\implot_internal.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

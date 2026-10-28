@@ -70,6 +70,11 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\ThirdParty\implot;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(SolutionDir)Build\bin\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
@@ -172,13 +177,26 @@ if errorlevel 1 exit /b 1</Command>
     <ProjectReference Include="..\ImGui\ImGui.vcxproj">
       <Project>{755bc75b-4e0f-47c6-ae95-ca0cef08fc46}</Project>
     </ProjectReference>
+    <ProjectReference Include="..\ServoTool\ServoTool.vcxproj">
+      <Project>{2d472943-f410-43a4-bf65-31f88104c8cf}</Project>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\CMakeForge\CMakeForge.vcxproj">
+      <Project>{356e8daf-10bc-4c93-a31f-8a17333d17be}</Project>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\main.cpp" />
     <ClCompile Include="launcher_ui.cpp" />
+    <ClCompile Include="..\ThirdParty\implot\implot.cpp" />
+    <ClCompile Include="..\ThirdParty\implot\implot_items.cpp" />
+    <ClCompile Include="..\ThirdParty\implot\implot_demo.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="launcher_ui.h" />
+    <ClInclude Include="..\ThirdParty\implot\implot.h" />
+    <ClInclude Include="..\ThirdParty\implot\implot_internal.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
