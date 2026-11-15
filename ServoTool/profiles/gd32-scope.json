@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "GD32F4xx 连续示波器",
+  "signals": [
+    {"id": "0x0001", "name": "A 相电流", "unit": "A", "type": "F32"},
+    {"id": "0x0002", "name": "B 相电流", "unit": "A", "type": "F32"},
+    {"id": "0x0003", "name": "C 相电流", "unit": "A", "type": "F32"},
+    {"id": "0x0010", "name": "d 电流给定", "unit": "A", "type": "F32"},
+    {"id": "0x0011", "name": "d 电流反馈", "unit": "A", "type": "F32"},
+    {"id": "0x0012", "name": "q 电流给定", "unit": "A", "type": "F32"},
+    {"id": "0x0013", "name": "q 电流反馈", "unit": "A", "type": "F32"},
+    {"id": "0x0020", "name": "母线电压", "unit": "V", "type": "F32"},
+    {"id": "0x0030", "name": "机械速度反馈", "unit": "rad/s", "type": "F32"},
+    {"id": "0x0031", "name": "输入速度指令", "unit": "rad/s", "type": "F32"},
+    {"id": "0x0040", "name": "方向修正单圈计数", "unit": "count", "type": "U32"},
+    {"id": "0x0100", "name": "伺服使能状态", "unit": "raw", "type": "U32"},
+    {"id": "0x0101", "name": "使能故障位图", "unit": "raw", "type": "U32"}
+  ],
+  "presets": [
+    {"name": "三相电流 / 母线", "signals": ["0x0001", "0x0002", "0x0003", "0x0020"]},
+    {"name": "速度指令 / 反馈", "signals": ["0x0031", "0x0030"]}
+  ]
+}

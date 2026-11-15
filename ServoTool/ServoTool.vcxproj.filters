@@ -10,6 +10,12 @@
     <ClCompile Include="ui.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="session.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="scope_protocol.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="signal_catalog.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="waveform_file.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="waveform_directory.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="scope_csv.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="scope_appearance.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="scope_appearance_ui.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="..\SerialTool\communication\serial_port.cpp"><Filter>第三方</Filter></ClCompile>
     <ClCompile Include="..\SerialTool\communication\serial_devices.cpp"><Filter>第三方</Filter></ClCompile>
     <ClCompile Include="..\ThirdParty\implot\implot.cpp"><Filter>第三方</Filter></ClCompile>
@@ -19,8 +25,19 @@
     <ClInclude Include="ui.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="session.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="scope_protocol.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="signal_catalog.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="signal_profile_path.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="waveform_file.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="waveform_directory.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="servo_paths.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="scope_csv.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="connection_config.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="scope_appearance.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="scope_appearance_ui.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />
+    <None Include="profiles\gd32-scope.json" />
+    <None Include="profiles\servo-slots-v1.json" />
   </ItemGroup>
 </Project>

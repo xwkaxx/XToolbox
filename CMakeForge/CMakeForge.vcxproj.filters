@@ -8,6 +8,8 @@
     <ClCompile Include="main.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="application\cmakeforge_settings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="generation\environment_scaffold.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="generation\generated_update.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="generation\jsonc_merge.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="platform\file_dialog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="ui\cmakeforge_window.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="..\ThirdParty\imgui\misc\cpp\imgui_stdlib.cpp"><Filter>源文件</Filter></ClCompile>
@@ -15,6 +17,8 @@
   <ItemGroup>
     <ClInclude Include="application\cmakeforge_settings.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="generation\environment_scaffold.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="generation\generated_update.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="generation\jsonc_merge.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="platform\file_dialog.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="ui\cmakeforge_window.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>

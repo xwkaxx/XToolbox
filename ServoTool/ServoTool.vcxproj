@@ -30,9 +30,11 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link><SubSystem>Windows</SubSystem><EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
-      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;setupapi.lib;advapi32.lib;comdlg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;setupapi.lib;advapi32.lib;comdlg32.lib;ole32.lib;shell32.lib;uuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
-    <PostBuildEvent><Command>if not exist "$(TargetDir)assets\fonts" mkdir "$(TargetDir)assets\fonts"
+    <PostBuildEvent><Command>if not exist "$(TargetDir)Waveforms\" mkdir "$(TargetDir)Waveforms"
+if errorlevel 1 exit /b 1
+if not exist "$(TargetDir)assets\fonts" mkdir "$(TargetDir)assets\fonts"
 copy /Y "$(ProjectDir)..\XToolbox\assets\fonts\SourceHanSansCN-Regular.otf" "$(TargetDir)assets\fonts\SourceHanSansCN-Regular.otf"
 if errorlevel 1 exit /b 1
 copy /Y "$(ProjectDir)..\XToolbox\assets\fonts\OFL.txt" "$(TargetDir)assets\fonts\OFL.txt"
@@ -43,10 +45,22 @@ if errorlevel 1 exit /b 1</Command></PostBuildEvent>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" /><ClCompile Include="ui.cpp" /><ClCompile Include="session.cpp" /><ClCompile Include="scope_protocol.cpp" />
+    <ClCompile Include="scope_appearance.cpp" /><ClCompile Include="scope_appearance_ui.cpp" />
+    <ClCompile Include="waveform_file.cpp" /><ClCompile Include="scope_csv.cpp" /><ClCompile Include="waveform_directory.cpp" />
+    <ClCompile Include="signal_catalog.cpp" />
     <ClCompile Include="..\SerialTool\communication\serial_port.cpp" /><ClCompile Include="..\SerialTool\communication\serial_devices.cpp" />
     <ClCompile Include="..\ThirdParty\implot\implot.cpp" /><ClCompile Include="..\ThirdParty\implot\implot_items.cpp" />
   </ItemGroup>
-  <ItemGroup><ClInclude Include="ui.h" /><ClInclude Include="session.h" /><ClInclude Include="scope_protocol.h" /></ItemGroup>
-  <ItemGroup><None Include="README.md" /></ItemGroup>
+  <ItemGroup><ClInclude Include="ui.h" /><ClInclude Include="session.h" /><ClInclude Include="scope_protocol.h" /><ClInclude Include="connection_config.h" /></ItemGroup>
+  <ItemGroup><ClInclude Include="scope_appearance.h" /><ClInclude Include="scope_appearance_ui.h" /></ItemGroup>
+  <ItemGroup><ClInclude Include="waveform_file.h" /><ClInclude Include="scope_csv.h" /></ItemGroup>
+  <ItemGroup><ClInclude Include="waveform_directory.h" /><ClInclude Include="servo_paths.h" /></ItemGroup>
+  <ItemGroup><ClInclude Include="signal_catalog.h" /><ClInclude Include="signal_profile_path.h" /></ItemGroup>
+  <ItemGroup><None Include="README.md" /><None Include="profiles\gd32-scope.json" /><None Include="profiles\servo-slots-v1.json" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="InstallDefaultSignalProfile" AfterTargets="Build">
+    <MakeDir Directories="$(TargetDir)profiles" />
+    <Copy SourceFiles="$(ProjectDir)profiles\gd32-scope.json" DestinationFolder="$(TargetDir)profiles" Condition="!Exists('$(TargetDir)profiles\gd32-scope.json')" />
+    <Copy SourceFiles="$(ProjectDir)profiles\servo-slots-v1.json" DestinationFolder="$(TargetDir)profiles" Condition="!Exists('$(TargetDir)profiles\servo-slots-v1.json')" />
+  </Target>
 </Project>

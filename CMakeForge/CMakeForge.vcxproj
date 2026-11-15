@@ -60,6 +60,8 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="application\cmakeforge_settings.cpp" />
     <ClCompile Include="generation\environment_scaffold.cpp" />
+    <ClCompile Include="generation\generated_update.cpp" />
+    <ClCompile Include="generation\jsonc_merge.cpp" />
     <ClCompile Include="platform\file_dialog.cpp" />
     <ClCompile Include="ui\cmakeforge_window.cpp" />
     <ClCompile Include="..\ThirdParty\imgui\misc\cpp\imgui_stdlib.cpp" />
@@ -67,6 +69,8 @@
   <ItemGroup>
     <ClInclude Include="application\cmakeforge_settings.h" />
     <ClInclude Include="generation\environment_scaffold.h" />
+    <ClInclude Include="generation\generated_update.h" />
+    <ClInclude Include="generation\jsonc_merge.h" />
     <ClInclude Include="platform\file_dialog.h" />
     <ClInclude Include="ui\cmakeforge_window.h" />
   </ItemGroup>

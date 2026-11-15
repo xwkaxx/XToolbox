@@ -24,6 +24,8 @@
 #include <system_error>
 
 #include "ui.h"
+#include "servo_paths.h"
+#include "scope_appearance_ui.h"
 
 // Data
 // 本模块独占这些 COM 引用，均由主线程访问；窗口尺寸只在消息处理器中登记。
@@ -125,25 +127,14 @@ int main(int, char**)
     // 设置基础字号，屏幕缩放继续由已有的 DPI 配置处理。
     style.FontSizeBase = 18.0f;
 
-    // 获取当前 EXE 的完整路径。
-    std::wstring executablePath(32768, L'\0');
-
-    const DWORD pathLength = GetModuleFileNameW(
-        nullptr,
-        executablePath.data(),
-        static_cast<DWORD>(executablePath.size())
-    );
-
+    const auto executableDirectory = servo_tool::ServoExecutableDirectory();
     ImFont* applicationFont = nullptr;
 
-    if (pathLength > 0 && pathLength < executablePath.size())
+    if (!executableDirectory.empty())
     {
-        executablePath.resize(pathLength);
-
         // 从 EXE 所在目录寻找字体，而不是从当前工作目录寻找。
         const std::filesystem::path fontPath =
-            std::filesystem::path(executablePath).parent_path()
-            / "assets" / "fonts" / "SourceHanSansCN-Regular.otf";
+            executableDirectory / "assets" / "fonts" / "SourceHanSansCN-Regular.otf";
 
         std::error_code error;
 
@@ -173,6 +164,8 @@ int main(int, char**)
             MB_OK | MB_ICONWARNING
         );
     }
+
+    servo_tool::InitializeScopeAppearance();
 
     // Our state
     // 启动器目前保留 ImGui 示例窗口开关，与实际工具启动状态相互独立。

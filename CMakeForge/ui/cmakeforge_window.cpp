@@ -203,6 +203,8 @@ namespace xtoolbox::cmakeforge
             std::string debug_settings_error;
             std::string scan_root_text;
             std::string project_name;
+            // Remember the last valid directory across incomplete path edits.
+            std::filesystem::path project_name_root;
             int processor_index = 3;
             int float_abi_index = 0;
             int fpu_type_index = 0;
@@ -230,9 +232,175 @@ namespace xtoolbox::cmakeforge
             std::string validation_error;
             std::string generation_message;
             bool generation_succeeded = false;
+            EnvironmentGenerationResult generation_preview;
+            int preview_file = 0;
+            int preview_scroll_file = -1;
+            GeneratedDeletionPlan deletion_preview;
+            bool confirm_deletion = false;
             bool dialog_failed = false;
             bool jlink_dialog_failed = false;
         };
+
+        void DrawGenerationReview(ProjectLocation& location)
+        {
+            // Use ImGui's normal platform-window behavior, as in XToolbox. Do not
+            // pin the viewport or position: dragging outside creates a native window.
+            ImGui::SetNextWindowSize(ImVec2(980, 680), ImGuiCond_FirstUseEver);
+            if (!ImGui::BeginPopupModal("检查生成变更", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+            auto& preview = location.generation_preview;
+            // Keep explanations/choices scrollable while apply/cancel remain visible.
+            ImGui::BeginChild("review-content", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 4.0f));
+            ImGui::TextWrapped("生成位置：%s", preview.plan.project_root.u8string().c_str());
+            ImGui::TextWrapped("保留原文件中的手写内容，更新其余生成内容。存在重叠时可选择保留手写修改；无法安全识别的内容需要先手工检查。");
+            const auto is_unresolved = [](const GeneratedFileUpdate& file)
+            {
+                return (!file.conflict.empty() && file.resolution == GenerationResolution::Automatic) ||
+                    (file.resolution == GenerationResolution::KeepEdits && !file.can_keep_edits);
+            };
+            const auto pending_count = [&]()
+            {
+                return static_cast<int>(std::count_if(preview.plan.files.begin(), preview.plan.files.end(), is_unresolved));
+            };
+            const int pending = pending_count();
+            ImGui::Text("未解决冲突：%d 个", pending);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(pending == 0);
+            if (ImGui::Button("定位下一个冲突"))
+            {
+                for (std::size_t step = 1; step <= preview.plan.files.size(); ++step)
+                {
+                    const auto index = (static_cast<std::size_t>(location.preview_file) + step) % preview.plan.files.size();
+                    if (is_unresolved(preview.plan.files[index]))
+                    {
+                        location.preview_file = static_cast<int>(index);
+                        location.preview_scroll_file = location.preview_file;
+                        break;
+                    }
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("合并并保留所有可识别的手写修改"))
+            {
+                for (auto& file : preview.plan.files)
+                    if (is_unresolved(file) && file.can_keep_edits) file.resolution = GenerationResolution::KeepEdits;
+            }
+            ImGui::EndDisabled();
+            ImGui::BeginChild("file-list", ImVec2(0, 170), ImGuiChildFlags_Borders);
+            for (std::size_t i = 0; i < preview.plan.files.size(); ++i)
+            {
+                auto& file = preview.plan.files[i];
+                ImGui::PushID(static_cast<int>(i));
+                const char* status = file.resolution == GenerationResolution::KeepEdits ? "合并并保留手写" :
+                    (file.resolution == GenerationResolution::UseGenerated ? "重新生成" :
+                    (!file.conflict.empty() ? "待处理冲突" :
+                    (file.keep_absent ? "保留删除" : (!file.existed ? "新增" :
+                        (file.before == file.after ? "保留" : "更新")))));
+                const std::string label = std::string("[") + status + "] " + file.relative_path;
+                if (ImGui::Selectable(label.c_str(), location.preview_file == static_cast<int>(i)))
+                    location.preview_file = static_cast<int>(i);
+                if (location.preview_scroll_file == static_cast<int>(i))
+                {
+                    ImGui::SetScrollHereY(0.5f);
+                    location.preview_scroll_file = -1;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            if (!preview.plan.files.empty())
+            {
+                auto& file = preview.plan.files[static_cast<std::size_t>(location.preview_file)];
+                ImGui::TextWrapped("当前文件：%s", file.relative_path.c_str());
+                if (!file.conflict.empty()) ImGui::TextWrapped("冲突原因：%s", file.conflict.c_str());
+                if (!file.initialize_only)
+                {
+                    int resolution = static_cast<int>(file.resolution);
+                    const char* choices = file.existed ?
+                        "自动合并（有冲突时停止）\0合并更新，冲突处保留手写修改\0" :
+                        "自动合并（有冲突时停止）\0保留文件删除状态\0重新生成已删除文件\0";
+                    if (ImGui::Combo("处理方式", &resolution, choices))
+                    {
+                        file.resolution = static_cast<GenerationResolution>(resolution);
+                    }
+                }
+                if (file.resolution == GenerationResolution::KeepEdits && !file.can_keep_edits)
+                    ImGui::TextWrapped("此文件结构无法安全合并，请先在编辑器中修复；不会退回整文件保留或覆盖。");
+                std::string proposed = file.resolution == GenerationResolution::KeepEdits ?
+                    (file.can_keep_edits ? file.kept_edits : file.before) :
+                    (file.resolution == GenerationResolution::UseGenerated || !file.conflict.empty() ? file.generated : file.after);
+                ImGui::TextUnformatted("当前文件（左） / 合并结果或待审候选（右）");
+                const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+                // The outer child scrolls at small sizes; footer controls stay outside it.
+                const float editor_height = (std::max)(80.0f,
+                    ImGui::GetContentRegionAvail().y - ImGui::GetStyle().ItemSpacing.y);
+                ImGui::InputTextMultiline("##before", &file.before, ImVec2(width, editor_height), ImGuiInputTextFlags_ReadOnly);
+                ImGui::SameLine();
+                ImGui::InputTextMultiline("##after", &proposed, ImVec2(width, editor_height), ImGuiInputTextFlags_ReadOnly);
+            }
+            ImGui::EndChild();
+            // Recompute after this frame's choices, so the apply button reflects them immediately.
+            const int remaining = pending_count();
+            if (remaining > 0)
+                ImGui::TextWrapped("暂不能应用：还有 %d 个文件未选择冲突处理方式，可点击上方定位或保留按钮。", remaining);
+            ImGui::BeginDisabled(remaining > 0);
+            if (ImGui::Button("应用已检查的变更"))
+            {
+                location.generation_succeeded = ApplyEnvironment(preview);
+                if (preview.succeeded)
+                {
+                    location.debug_info_changed = false;
+                    LoadProjectDebugInfo(location.scan_root, location.generate_debug_info, location.debug_settings_error);
+                    location.generation_message = "生成完成：扫描到 " + std::to_string(preview.source_files) +
+                        " 个源文件、" + std::to_string(preview.include_directories) + " 个头文件目录；新建 " +
+                        std::to_string(preview.created_files) + "，更新 " + std::to_string(preview.updated_files) +
+                        "，保留 " + std::to_string(preview.preserved_files) + " 个文件。 " + preview.warning_message;
+                }
+                else location.generation_message = "生成未完成：" + preview.error_message;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("取消，不写入")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+
+        void DrawDeletionReview(ProjectLocation& location)
+        {
+            ImGui::SetNextWindowSize(ImVec2(780, 580), ImGuiCond_FirstUseEver);
+            if (!ImGui::BeginPopupModal("确认删除生成配置", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+            const auto& plan = location.deletion_preview;
+            ImGui::TextWrapped("删除位置：%s", plan.project_root.u8string().c_str());
+            ImGui::TextWrapped("将删除下列全部配置，包括其中的手工修改，以及两份 user-*.cmake 扩展文件。此操作不检查生成标记，也不保留文件里的自定义内容。");
+            ImGui::TextWrapped("只删除列出的文件，不递归删除目录；源码、链接脚本、自建 CMake 文件、CMakeUserPresets.json 和扫描排除规则不在删除范围内。");
+            const float list_height = (std::max)(80.0f,
+                ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f);
+            ImGui::BeginChild("delete-file-list", ImVec2(0, list_height), ImGuiChildFlags_Borders);
+            for (const auto& file : plan.files)
+                if (file.relative_path.rfind("@cache/", 0) != 0) ImGui::TextUnformatted(file.relative_path.c_str());
+            ImGui::TextDisabled("同时清除本机保存的该工程生成记录。");
+            if (plan.files.empty()) ImGui::TextUnformatted("未发现可删除的生成配置。");
+            ImGui::EndChild();
+            ImGui::Checkbox("我确认删除上述文件，包括文件内的手工修改", &location.confirm_deletion);
+            if (ImGui::Button("取消，不删除")) ImGui::CloseCurrentPopup();
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!location.confirm_deletion || plan.files.empty());
+            if (ImGui::Button("确认删除上述全部配置"))
+            {
+                std::string error;
+                const auto count = plan.files.size();
+                location.generation_succeeded = DeleteGeneratedConfiguration(location.deletion_preview,
+                    location.confirm_deletion, error);
+                location.generation_message = location.generation_succeeded ?
+                    "已删除 " + std::to_string(count) + " 个生成配置文件，可重新扫描生成。" : "删除未完成：" + error;
+                location.generation_preview = {};
+                LoadProjectDebugInfo(location.scan_root, location.generate_debug_info, location.debug_settings_error);
+                location.debug_info_changed = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
 
         void UpdateCpuFlags(ProjectLocation& location)
         {
@@ -610,7 +778,7 @@ namespace xtoolbox::cmakeforge
                 error) && !error;
         }
 
-        void UpdateProjectLocation(ProjectLocation& location)
+        void UpdateProjectLocation(ProjectLocation& location, bool restore_saved_name = false)
         {
             // Derived state is cleared first so an invalid edit cannot leave a stale,
             // previously valid directory available to the Generate button.
@@ -640,8 +808,54 @@ namespace xtoolbox::cmakeforge
                 }
 
                 location.scan_root = candidate.lexically_normal();
-                if (location.project_name.empty())
+                while (location.scan_root.filename().empty() && location.scan_root.has_relative_path())
+                    location.scan_root = location.scan_root.parent_path();
+                const bool same_directory = !location.project_name_root.empty() &&
+                    (_wcsicmp(location.scan_root.c_str(), location.project_name_root.c_str()) == 0 ||
+                        std::filesystem::equivalent(location.scan_root, location.project_name_root, error));
+                if ((!same_directory && !restore_saved_name) || location.project_name.empty())
+                {
                     location.project_name = ToUtf8(location.scan_root.filename());
+                    if (location.project_name.empty()) location.project_name = "EmbeddedProject";
+                }
+                if (!same_directory)
+                {
+                    EnvironmentGenerationOptions imported;
+                    imported.cpu_flags = "-mcpu=cortex-m4 -mthumb";
+                    if (!LoadExistingProjectOptions(location.scan_root, imported, location.validation_error))
+                    {
+                        location.validation_error = "读取所选工程配置失败：" + location.validation_error;
+                        return;
+                    }
+                    location.cpu_flags = imported.cpu_flags;
+                    location.preprocessor_definitions = imported.preprocessor_definitions;
+                    location.processor_index = 3;
+                    for (int i = 0; i < IM_ARRAYSIZE(ProcessorFlags); ++i)
+                    {
+                        const std::string flag = std::string(ProcessorFlags[i]).substr(0, std::string(ProcessorFlags[i]).find(' '));
+                        if ((location.cpu_flags + ' ').find(flag + ' ') != std::string::npos) location.processor_index = i;
+                    }
+                    location.float_abi_index = 0;
+                    for (int i = 0; i < IM_ARRAYSIZE(FloatAbiFlags); ++i)
+                        if ((location.cpu_flags + ' ').find(std::string(FloatAbiFlags[i]) + ' ') != std::string::npos) location.float_abi_index = i;
+                    location.fpu_type_index = 0;
+                    const auto fpu = GetFpuTypes(location.processor_index);
+                    for (int i = 0; i < fpu.count; ++i)
+                        if ((location.cpu_flags + ' ').find(std::string("-mfpu=") + fpu.names[i] + ' ') != std::string::npos) location.fpu_type_index = i;
+                    location.build_system_index = static_cast<int>(imported.build_system);
+                    location.vscode_intellisense_provider_index = static_cast<int>(imported.vscode_intellisense_provider);
+                    location.clangd_inlay_hints = imported.clangd_inlay_hints;
+                    location.clangd_header_insertion = imported.clangd_header_insertion;
+                    location.clangd_argument_placeholders = imported.clangd_argument_placeholders;
+                    location.vscode_debug_server_index = static_cast<int>(imported.vscode_debug_server);
+                    location.jlink_device = imported.jlink_device;
+                    if (!imported.jlink_server_path.empty()) location.jlink_server_path = imported.jlink_server_path;
+                    if (!imported.stlink_server_path.empty()) location.stlink_server_path = imported.stlink_server_path;
+                    if (!imported.stm32cubeprogrammer_path.empty()) location.stm32cubeprogrammer_path = imported.stm32cubeprogrammer_path;
+                    if (!imported.arm_gcc_path.empty()) location.arm_gcc_path = imported.arm_gcc_path;
+                    location.toolchain_validation_key.clear();
+                }
+                location.project_name_root = location.scan_root;
             }
             catch (const std::exception&)
             {
@@ -738,7 +952,7 @@ namespace xtoolbox::cmakeforge
             for (int i = 0; i < 3; ++i)
                 location.toolchain_paths[i] = std::move(settings.toolchain_paths[i]);
             location.arm_gcc_path = location.toolchain_paths[location.toolchain_kind_index];
-            UpdateProjectLocation(location);
+            UpdateProjectLocation(location, true);
             if (location.vscode_debug_server_index == 1 &&
                 (!IsStLinkServerValid(location) || !IsCubeProgrammerValid(location)))
             {
@@ -1271,29 +1485,48 @@ namespace xtoolbox::cmakeforge
                 options.stlink_server_path = location.stlink_server_path;
                 options.stm32cubeprogrammer_path =
                     location.stm32cubeprogrammer_path;
-                const EnvironmentGenerationResult result =
-                    GenerateEnvironment(location.scan_root, options);
-                location.generation_succeeded = result.succeeded;
-                if (result.succeeded)
+                options.preview_only = true;
+                location.generation_preview = GenerateEnvironment(location.scan_root, options);
+                location.generation_message.clear();
+                location.generation_succeeded = false;
+                if (location.generation_preview.succeeded)
                 {
-                    location.debug_info_changed = false;
-                    LoadProjectDebugInfo(location.scan_root, location.generate_debug_info,
-                        location.debug_settings_error);
-                    location.generation_message =
-                        "生成完成：扫描到 " + std::to_string(result.source_files) +
-                        " 个源文件、" + std::to_string(result.include_directories) +
-                        " 个头文件目录；新建 " + std::to_string(result.created_files) +
-                        " 个文件，更新 " + std::to_string(result.updated_files) + " 个文件。";
-                    if (!result.warning_message.empty())
-                        location.generation_message += " " + result.warning_message;
+                    location.preview_file = 0;
+                    location.preview_scroll_file = -1;
+                    ImGui::OpenPopup("检查生成变更");
                 }
+                else location.generation_message = "无法准备生成：" + location.generation_preview.error_message;
+            }
+            ImGui::EndDisabled();
+
+            ImGui::SameLine();
+            ImGui::BeginDisabled(location.scan_root.empty() || !location.validation_error.empty());
+            if (ImGui::Button("删除生成配置..."))
+            {
+                location.confirm_deletion = false;
+                if (PrepareGeneratedDeletion(location.scan_root, location.deletion_preview))
+                    ImGui::OpenPopup("确认删除生成配置");
                 else
                 {
-                    location.generation_message =
-                        "生成失败：" + result.error_message;
+                    location.generation_succeeded = false;
+                    location.generation_message = "无法准备删除：" + location.deletion_preview.error;
                 }
             }
             ImGui::EndDisabled();
+            DrawDeletionReview(location);
+            DrawGenerationReview(location);
+            if (!location.scan_root.empty() && HasPendingGeneratedUpdates(location.scan_root))
+            {
+                ImGui::TextWrapped("检测到中断的写入。恢复操作会核对文件内容；如果文件又被修改，将停止恢复并保留现场。");
+                if (ImGui::Button("恢复到上次生成前"))
+                {
+                    std::string error;
+                    location.generation_succeeded = RecoverGeneratedUpdates(location.scan_root, error);
+                    location.generation_message = location.generation_succeeded ? "已恢复，请重新扫描。" : "恢复未完成：" + error;
+                    if (location.generation_succeeded)
+                        LoadProjectDebugInfo(location.scan_root, location.generate_debug_info, location.debug_settings_error);
+                }
+            }
 
             if (!location.generation_message.empty())
             {
@@ -1307,7 +1540,7 @@ namespace xtoolbox::cmakeforge
             }
 
             ImGui::Spacing();
-            ImGui::TextDisabled("可重复生成；不会覆盖非 CMakeForge 创建的非空配置文件。");
+            ImGui::TextDisabled("重新生成前预览差异；保留开发者修改，遇到冲突整批停止写入。");
         }
 
         ImGui::End();

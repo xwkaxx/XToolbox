@@ -2,10 +2,12 @@
 #include "../SerialTool/communication/serial_port.h"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <stdexcept>
 #include <optional>
+#include <cstdio>
 
 namespace servo_tool {
 namespace {
@@ -14,9 +16,26 @@ void Word(std::vector<uint8_t>& b, uint16_t v) { b.push_back(uint8_t(v >> 8)); b
 uint16_t Be(const std::vector<uint8_t>& b, size_t i) { return uint16_t((uint16_t(b[i]) << 8) | b[i+1]); }
 void AddCrc(std::vector<uint8_t>& b) { const auto crc = scope::Crc(b.data(),b.size()); b.push_back(uint8_t(crc)); b.push_back(uint8_t(crc >> 8)); }
 struct Cancelled {};
+uint8_t ExpectedEncoding(const CaptureConfig& config, uint16_t id) {
+    if (config.catalog) {
+        const auto* signal = config.catalog->Find(id);
+        return signal ? signal->encoding : 0;
+    }
+    // Older direct callers use the original GD32 signal table.
+    const auto* signal = scope::FindSignal(id);
+    return signal ? signal->encoding : 0;
+}
+std::string Utf8(const std::wstring& text) {
+    if(text.empty())return {};
+    const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),int(text.size()),nullptr,0,nullptr,nullptr);
+    std::string result(size_t(n),'\0');
+    if(n)WideCharToMultiByte(CP_UTF8,0,text.data(),int(text.size()),result.data(),n,nullptr,nullptr);
+    return result;
+}
 }
 struct Session::Impl {
     mutable std::mutex mutex;
+    std::condition_variable wakeup;
     Snapshot published, data;
     std::optional<CaptureConfig> pending;
     std::atomic<bool> disconnect{false}, stop{false};
@@ -33,7 +52,7 @@ struct Session::Impl {
     void Note(const std::string& text) { data.message = text; data.logs.push_back(text); if (data.logs.size() > 100) data.logs.pop_front(); Publish(true); }
     void CheckCancel() { if (stop || disconnect) throw Cancelled{}; }
     void Send(const std::vector<uint8_t>& bytes) {
-        std::this_thread::sleep_until(lastWire + std::chrono::milliseconds(2));
+        std::this_thread::sleep_until(lastWire + std::chrono::milliseconds(data.connection.FrameGapMs()));
         size_t sent = 0;
         if (!port.Write(bytes.data(),bytes.size(),sent) || sent != bytes.size()) throw std::runtime_error("串口发送失败，事务结果未知");
         lastWire = Clock::now();
@@ -44,7 +63,7 @@ struct Session::Impl {
         if (n) { lastWire = Clock::now(); bytes.insert(bytes.end(),buffer,buffer+n); }
     }
     void DrainInput() {
-        const auto end = Clock::now() + std::chrono::milliseconds(180);
+        const auto end = Clock::now() + std::chrono::milliseconds(data.connection.ResponseTimeoutMs(8,512));
         while (Clock::now() < end) { std::vector<uint8_t> ignored; Receive(ignored); }
     }
     std::vector<uint16_t> Modbus(uint8_t fn, uint16_t address, const std::vector<uint16_t>& values, uint16_t count) {
@@ -53,7 +72,8 @@ struct Session::Impl {
         if (fn == 16) { tx.push_back(uint8_t(2*count)); for (auto v : values) Word(tx,v); }
         AddCrc(tx); Send(tx);
         std::vector<uint8_t> rx;
-        const auto end = Clock::now() + std::chrono::milliseconds(180);
+        const size_t responseBytes=fn==3 ? size_t(count)*2+5 : 8;
+        const auto end = Clock::now() + std::chrono::milliseconds(data.connection.ResponseTimeoutMs(tx.size(),responseBytes));
         while (Clock::now() < end) {
             Receive(rx);
             for (size_t i = 0; i+5 <= rx.size(); ++i) {
@@ -73,13 +93,23 @@ struct Session::Impl {
             }
             if (rx.size() > 1024) rx.erase(rx.begin(),rx.end()-255);
         }
-        throw std::runtime_error("Modbus 响应超时；未自动重发写命令，请重连");
+        throw std::runtime_error("Modbus 响应超时；请核对两端波特率和接线，未自动重发写命令，请重连");
     }
-    void Command(uint16_t command, uint16_t expectedState) {
+    bool Command(uint16_t command) {
         Modbus(6,0x2102,{command},1);
         const auto words = Modbus(3,0x2103,{},2);
-        if (words[0] != 2 || (expectedState != 0xffff && words[1] != expectedState))
+        // STOP on a freshly reset board leaves it disabled (0). A stopped record is frozen (3).
+        const bool validState = command == 2 ? words[1] == 2 : (words[1] == 0 || words[1] == 3);
+        if (command == 1 && words[0] == 3 && validState) return false; // APPLY rejected, device is stopped.
+        if (words[0] != 2 || !validState)
             throw std::runtime_error("Scope 命令未确认：结果 " + std::to_string(words[0]) + "，状态 " + std::to_string(words[1]));
+        return true;
+    }
+    uint16_t ReadDiagnostics() {
+        const auto words = Modbus(3,0x2104,{},4);
+        data.buffered = words[1];  // Includes the block awaiting the next READ sequence.
+        data.dropped = (uint32_t(words[2]) << 16) | words[3];
+        return words[0];
     }
     scope::Frame Exchange(uint8_t command) {
         // Only READ is safely repeatable. Sequence advances after semantic validation/storage.
@@ -89,43 +119,85 @@ struct Session::Impl {
             if (attempt) { ++data.retries; Publish(); }
             Send(tx);
             std::vector<uint8_t> rx;
-            const auto end = Clock::now() + std::chrono::milliseconds(180);
+            const auto end = Clock::now() + std::chrono::milliseconds(data.connection.ResponseTimeoutMs(tx.size(),command==2?512:101));
             while (Clock::now() < end) {
                 Receive(rx); scope::Frame frame;
                 if (scope::Extract(rx,command,sequence,frame)) return frame;
             }
         }
-        throw std::runtime_error("示波器响应超时或 CRC 错误；READ 已使用原序号重试，连接已中止");
+        throw std::runtime_error(command == 2 ? "READ 响应超时或 CRC 错误，原序号重试已用尽" :
+            "DESCRIBE 响应超时或 CRC 错误，未取得本轮采集描述");
     }
     void StartCapture(const CaptureConfig& cfg) {
         data.state = State::Starting; Note("正在停止旧记录并配置采集");
-        Command(3,0xffff); streamStarted = false; CheckCancel();
+        Command(3); streamStarted = false; CheckCancel();
         Modbus(16,0x2100,{uint16_t(cfg.signals.size()),cfg.divider},2); CheckCancel();
         Modbus(16,0x2110,cfg.signals,uint16_t(cfg.signals.size())); CheckCancel();
-        Command(1,0xffff); CheckCancel();
-        Command(2,2); streamStarted = true; CheckCancel();
+        if (!Command(1)) {
+            data.state = State::Idle;
+            Note("设备拒绝采集配置 (BAD_CONFIG)。请核对所选信号是否已在固件中绑定，或改选已支持的信号后重新开始。");
+            return;
+        }
+        CheckCancel();
+        Command(2); streamStarted = true;
+        // Once START is confirmed, even a pending STOP needs the new description to drain this record.
         sequence = 0;
         const auto frame = Exchange(1);
         if (frame.status) throw std::runtime_error("DESCRIBE：" + scope::StatusText(frame.status));
         auto description = scope::DecodeDescription(frame.body);
-        if (description.channels.size() != cfg.signals.size() || description.step != cfg.divider)
-            throw std::runtime_error("设备描述与本次请求配置不符");
-        for (size_t i = 0; i < cfg.signals.size(); ++i)
-            if (description.channels[i].signal != cfg.signals[i] || description.channels[i].encoding != scope::FindSignal(cfg.signals[i])->encoding)
-                throw std::runtime_error("设备描述与请求信号/编码不符");
+        std::string mismatch;
+        if (description.channels.size() != cfg.signals.size() || description.step != cfg.divider) {
+            mismatch = "设备描述的通道数或采样分频与请求不符";
+        } else {
+            for (size_t i = 0; i < cfg.signals.size(); ++i) {
+                const auto& channel = description.channels[i];
+                const auto expected = ExpectedEncoding(cfg, cfg.signals[i]);
+                if (channel.signal == cfg.signals[i] && channel.encoding == expected) continue;
+                char detail[160];
+                std::snprintf(detail, sizeof(detail), "CH%zu 配置为 0x%04X %s，设备返回 0x%04X %s",
+                    i + 1, unsigned(cfg.signals[i]), SignalTypeName(expected),
+                    unsigned(channel.signal), SignalTypeName(channel.encoding));
+                mismatch = detail;
+                break;
+            }
+        }
+        if (!mismatch.empty()) {
+            Note(mismatch);
+            Command(3);
+            streamStarted = false;
+            data.state = State::Idle;
+            Note(mismatch + "。本轮采集已停止，请核对项目配置。");
+            return;
+        }
+        data.catalog = cfg.catalog;
         data.description = std::move(description); data.points.clear();
+        data.dataBlocks = 0;
+        data.lastBlockPoints = 0;
+        data.originTick = 0;
         data.received = data.evicted = data.gaps = data.retries = 0; data.dropped = data.buffered = 0;
         sequence = 1; nextRead = nextStatus = Clock::now();
         data.state = State::Sampling; Note("连续采集中");
     }
     void ReadCapture() {
         const auto frame = Exchange(2);
+        if (frame.status == 4) {
+            // The device binds its first reader until START. BUSY supplies no new block to acknowledge.
+            if (data.state == State::Sampling) {
+                Command(3);
+                streamStarted = false;
+            }
+            if (ReadDiagnostics() != 3)
+                throw std::runtime_error("READ 遇到读者冲突，设备冻结状态未确认");
+            streamStarted = false;
+            data.state = State::Idle;
+            Note("本轮波形由其他读者占用，采样已停止。本机无法排空，设备剩余 " +
+                std::to_string(data.buffered) + " 点。结束其他读取后，点击开始采集可建立新记录。");
+            return;
+        }
         if (frame.status == 6) {
             ++sequence; // NO_DATA is cached by the firmware too.
             if (data.state == State::Draining) {
-                const auto diagnostic = Modbus(3,0x2104,{},4);
-                data.buffered = diagnostic[1]; data.dropped = (uint32_t(diagnostic[2]) << 16) | diagnostic[3];
-                if (diagnostic[0] != 3 || data.buffered != 0) throw std::runtime_error("停止排空后状态不一致，请重新连接");
+                if (ReadDiagnostics() != 3 || data.buffered != 0) throw std::runtime_error("停止排空后状态不一致，请重新连接");
                 data.state = State::Idle; Note("采集已停止，最后一包已确认，缓存已排空");
             }
         } else {
@@ -143,23 +215,36 @@ struct Session::Impl {
                 if (data.points.size() > 30000) { data.points.pop_front(); ++data.evicted; }
             }
             ++sequence; // Accept only after the complete block has been stored.
+            ++data.dataBlocks;
+            data.lastBlockPoints = static_cast<uint16_t>(block.points.size());
             // LAST does not consume the final block: continue until next-sequence NO_DATA.
         }
-        nextRead = Clock::now() + std::chrono::milliseconds(frame.status == 6 ? 20 : 2);
+        // After data, Send() already enforces the RS485 turnaround time. On an empty
+        // read allow samples to accumulate, bounded by the time needed to fill one packet.
+        nextRead = Clock::now();
+        if (frame.status == 6 && data.state == State::Sampling) {
+            const auto& desc = data.description;
+            const auto period = std::chrono::nanoseconds(int64_t(desc.tickNs) * desc.step);
+            const auto latencyTarget = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(20));
+            const auto limits = ScopeLimitsForPointBytes(desc.pointBytes);
+            nextRead += std::min(period * limits.pointsPerRead, std::max(period, latencyTarget));
+        }
     }
-    void Run(std::string name) {
-        data = {}; data.state = State::Connecting; Note("正在连接，清理旧事务并停止旧采样");
+    void Run(std::string name, ConnectionConfig connection) {
+        data = {}; data.connection=connection; data.state = State::Connecting;
+        Note("正在连接 "+name+" / "+std::to_string(connection.baudRate)+" bps，清理旧事务并停止旧采样");
         streamStarted = false; sequence = 0;
         try {
             SerialConfig config; config.port_name.assign(name.begin(),name.end());
-            if (!port.Open(config)) throw std::runtime_error("无法打开串口，请检查端口是否被占用");
-            DrainInput(); Command(3,0xffff);
-            data.state = State::Idle; Note("已连接：115200 / 8N1 / 站号 1；旧采样已停止");
+            config.baud_rate=DWORD(connection.baudRate);
+            if (!port.Open(config)) throw std::runtime_error("无法打开串口或应用波特率："+Utf8(port.GetLastErrorMessage()));
+            DrainInput(); Command(3);
+            data.state = State::Idle; Note("已连接："+std::to_string(connection.baudRate)+" / 8N1 / 站号 1；旧采样已停止");
             while (!disconnect) {
                 if (stop.exchange(false)) {
-                    Command(3,0xffff); streamStarted = false;
+                    Command(3); streamStarted = false;
                     if (!data.description.channels.empty() && (data.state == State::Sampling || data.state == State::Draining)) {
-                        data.state = State::Draining; Note("已停止采样，正在排空缓存");
+                        data.state = State::Draining; nextRead = Clock::now(); Note("已停止采样，正在排空缓存");
                     } else { data.state = State::Idle; Note("采样已停止"); }
                 }
                 std::optional<CaptureConfig> cfg;
@@ -167,19 +252,27 @@ struct Session::Impl {
                 if (cfg) {
                     try { StartCapture(*cfg); }
                     catch (const Cancelled&) { stop = true; continue; }
+                    if (stop || disconnect) continue;
                 }
                 if (data.state == State::Sampling || data.state == State::Draining) {
                     if (Clock::now() >= nextStatus) {
-                        const auto words = Modbus(3,0x2104,{},4);
-                        data.buffered = words[1]; data.dropped = (uint32_t(words[2]) << 16) | words[3];
-                        if (words[0] != 2 && words[0] != 3) throw std::runtime_error("设备示波器状态改变，请重新连接");
-                        if (words[0] == 3 && data.state == State::Sampling) { streamStarted = false; data.state = State::Draining; }
+                        const auto deviceState = ReadDiagnostics();
+                        if (deviceState != 2 && deviceState != 3) throw std::runtime_error("设备示波器状态改变，请重新连接");
+                        if (deviceState == 3 && data.state == State::Sampling) {
+                            streamStarted = false; data.state = State::Draining; nextRead = Clock::now();
+                        }
                         nextStatus = Clock::now() + std::chrono::seconds(1);
                     } else if (Clock::now() >= nextRead) ReadCapture();
                 }
-                Publish(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                Publish();
+                std::unique_lock<std::mutex> lock(mutex);
+                const auto commandPending = [this] { return disconnect || stop || pending.has_value(); };
+                if (data.state == State::Sampling || data.state == State::Draining)
+                    wakeup.wait_until(lock, std::min(nextRead, nextStatus), commandPending);
+                else
+                    wakeup.wait(lock, commandPending);
             }
-            Command(3,0xffff); streamStarted = false;
+            Command(3); streamStarted = false;
             data.state = State::Disconnected; Note("已断开；已确认停止采样，主机保留已接收曲线");
         } catch (const std::exception& e) {
             const std::string reason = e.what();
@@ -195,25 +288,41 @@ struct Session::Impl {
 };
 Session::Session() : impl(std::make_unique<Impl>()) {}
 Session::~Session() { Disconnect(); if (impl->worker.joinable()) impl->worker.join(); }
-void Session::Connect(const std::string& port) {
+void Session::Connect(const std::string& port, ConnectionConfig config) {
     const auto state = Get().state;
     if (state != State::Disconnected && state != State::Error) return;
     if (impl->worker.joinable()) impl->worker.join();
+    if(port.empty() || !config.IsValid()) {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        impl->published.state=State::Error;
+        impl->published.message="串口配置无效：波特率 9600～3000000，响应余量 50～2000 ms，收发间隔 2～100 ms";
+        return;
+    }
     impl->disconnect = false; impl->stop = false;
-    { std::lock_guard<std::mutex> lock(impl->mutex); impl->published.state = State::Connecting; }
-    impl->worker = std::thread([this,port] { impl->Run(port); });
+    { std::lock_guard<std::mutex> lock(impl->mutex); impl->published.connection=config; impl->published.state = State::Connecting; }
+    impl->worker = std::thread([this,port,config] { impl->Run(port,config); });
 }
-void Session::Disconnect() { impl->disconnect = true; }
+void Session::Disconnect() {
+    std::lock_guard<std::mutex> lock(impl->mutex);
+    impl->disconnect = true;
+    impl->wakeup.notify_one();
+}
 bool Session::Start(CaptureConfig cfg) {
     if (cfg.signals.empty() || cfg.signals.size() > 16 || !cfg.divider) return false;
-    for (auto id : cfg.signals) if (!scope::FindSignal(id)) return false;
+    for (auto id : cfg.signals) {
+        const auto encoding = ExpectedEncoding(cfg, id);
+        if (encoding < 2 || encoding > 4) return false;
+    }
     std::lock_guard<std::mutex> lock(impl->mutex);
     if (impl->published.state != State::Idle || impl->pending || impl->disconnect || impl->stop) return false;
-    impl->pending = std::move(cfg); impl->published.state = State::Starting; return true;
+    impl->pending = std::move(cfg); impl->published.state = State::Starting;
+    impl->wakeup.notify_one();
+    return true;
 }
 void Session::Stop() {
     std::lock_guard<std::mutex> lock(impl->mutex);
     impl->pending.reset(); impl->stop = true;
+    impl->wakeup.notify_one();
 }
 Snapshot Session::Get() const { std::lock_guard<std::mutex> lock(impl->mutex); return impl->published; }
 }
