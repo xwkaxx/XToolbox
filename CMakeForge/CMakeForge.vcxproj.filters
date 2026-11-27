@@ -12,6 +12,8 @@
     <ClCompile Include="generation\jsonc_merge.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="platform\file_dialog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="ui\cmakeforge_window.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ui\text_diff.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ui\text_diff_view.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="..\ThirdParty\imgui\misc\cpp\imgui_stdlib.cpp"><Filter>源文件</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -21,6 +23,8 @@
     <ClInclude Include="generation\jsonc_merge.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="platform\file_dialog.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="ui\cmakeforge_window.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="ui\text_diff.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="ui\text_diff_view.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />

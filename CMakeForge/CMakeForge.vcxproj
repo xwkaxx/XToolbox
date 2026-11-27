@@ -64,6 +64,8 @@
     <ClCompile Include="generation\jsonc_merge.cpp" />
     <ClCompile Include="platform\file_dialog.cpp" />
     <ClCompile Include="ui\cmakeforge_window.cpp" />
+    <ClCompile Include="ui\text_diff.cpp" />
+    <ClCompile Include="ui\text_diff_view.cpp" />
     <ClCompile Include="..\ThirdParty\imgui\misc\cpp\imgui_stdlib.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -73,6 +75,8 @@
     <ClInclude Include="generation\jsonc_merge.h" />
     <ClInclude Include="platform\file_dialog.h" />
     <ClInclude Include="ui\cmakeforge_window.h" />
+    <ClInclude Include="ui\text_diff.h" />
+    <ClInclude Include="ui\text_diff_view.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />

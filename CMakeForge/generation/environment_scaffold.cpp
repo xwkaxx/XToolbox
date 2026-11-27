@@ -280,7 +280,7 @@ namespace xtoolbox::cmakeforge
             return scan;
         }
 
-        std::string BuildRootCMakeLists(const EnvironmentGenerationOptions& options)
+        std::string BuildRootCMakeLists(const EnvironmentGenerationOptions& options, bool legacy = false)
         {
             // The root file stays compact and exposes clearly marked extension points;
             // discovered sources and platform details live in cmake/embedded.
@@ -312,8 +312,14 @@ namespace xtoolbox::cmakeforge
                    << "message(STATUS \"Build type: ${CMAKE_BUILD_TYPE}\")\n\n"
                    << "# -----------------------------------------------------------------------------\n"
                    << "# Executable target\n"
-                   << "# -----------------------------------------------------------------------------\n"
-                   << "add_executable(${PROJECT_NAME})\n"
+                   << "# -----------------------------------------------------------------------------\n";
+            if (!legacy)
+                output << "# Presets select build/<preset>; direct -B builds use a local firmware directory.\n"
+                       << "# Respect output directories supplied by the developer.\n"
+                       << "if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)\n"
+                       << "    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY \"${CMAKE_BINARY_DIR}/firmware\")\n"
+                       << "endif()\n";
+            output << "add_executable(${PROJECT_NAME})\n"
                    << "set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX \".elf\")\n"
                    << "add_subdirectory(cmake/embedded)\n\n"
                    << "# User-defined source files, include paths and libraries can be added here.\n"
@@ -330,10 +336,15 @@ namespace xtoolbox::cmakeforge
                    << "# Firmware artifacts\n"
                    << "# -----------------------------------------------------------------------------\n"
                    << "add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD\n"
-                   << "    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${PROJECT_NAME}>\n"
-                   << "    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.hex\n"
-                   << "    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin\n"
-                   << ")\n";
+                   << "    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${PROJECT_NAME}>\n";
+            if (legacy)
+                output << "    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.hex\n"
+                       << "    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin\n";
+            else
+                output << "    COMMAND ${CMAKE_OBJCOPY} -O ihex \"$<TARGET_FILE:${PROJECT_NAME}>\" \"$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}.hex\"\n"
+                       << "    COMMAND ${CMAKE_OBJCOPY} -O binary \"$<TARGET_FILE:${PROJECT_NAME}>\" \"$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}.bin\"\n"
+                       << "    VERBATIM\n";
+            output << ")\n";
             return output.str();
         }
 
@@ -357,7 +368,7 @@ namespace xtoolbox::cmakeforge
 
         std::string BuildToolchainFile(
             const EnvironmentGenerationOptions& options, bool debug_info,
-            const ResolvedArmToolchain& toolchain)
+            const ResolvedArmToolchain& toolchain, bool legacy = false)
         {
             // Initial flags are set in the toolchain file because compiler detection and
             // CMake's try-compile checks happen before the project targets are created.
@@ -401,8 +412,41 @@ namespace xtoolbox::cmakeforge
                    << "# -----------------------------------------------------------------------------\n"
                    << "# Processor and compiler flags\n"
                    << "# -----------------------------------------------------------------------------\n"
-                   << "set(TARGET_FLAGS \"" << cpu_flags << "\")\n\n"
-                   << "set(CMAKE_C_FLAGS_INIT\n"
+                   << "set(TARGET_FLAGS \"" << cpu_flags << "\")\n\n";
+            if (!legacy)
+            {
+                output << "set(_cmakeforge_installation_identity \"" << EscapeCMake(toolchain.cache_key) << "\")\n";
+                output << R"cmake(# Refuse to reuse compiler/CPU initialization flags from an incompatible cache.
+# The generator itself checks Ninja/Make cache compatibility before this file runs.
+get_property(_cmakeforge_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
+if(NOT _cmakeforge_try_compile)
+    find_program(_cmakeforge_compiler NAMES "${CMAKE_C_COMPILER}" NO_CACHE REQUIRED)
+    file(REAL_PATH "${_cmakeforge_compiler}" _cmakeforge_compiler)
+    file(TIMESTAMP "${_cmakeforge_compiler}" _cmakeforge_compiler_time UTC)
+    file(SIZE "${_cmakeforge_compiler}" _cmakeforge_compiler_size)
+    if(CMAKE_HOST_WIN32)
+        string(TOLOWER "${_cmakeforge_compiler}" _cmakeforge_compiler)
+    endif()
+    string(SHA256 _cmakeforge_signature "${_cmakeforge_installation_identity}|${_cmakeforge_compiler}|${_cmakeforge_compiler_time}|${_cmakeforge_compiler_size}|${TARGET_FLAGS}")
+    if((DEFINED CMAKEFORGE_CACHE_SIGNATURE AND
+        NOT CMAKEFORGE_CACHE_SIGNATURE STREQUAL _cmakeforge_signature) OR
+       (NOT DEFINED CMAKEFORGE_CACHE_SIGNATURE AND DEFINED CACHE{CMAKE_C_COMPILER} AND
+        EXISTS "${CMAKE_BINARY_DIR}/CMakeCache.txt"))
+        message(FATAL_ERROR
+            "CMakeForge: incompatible or unverified compiler/CPU cache. Clear only the intermediate directory '${CMAKE_BINARY_DIR}' and configure again. Firmware and handwritten configuration must be kept.")
+    endif()
+    set(CMAKEFORGE_CACHE_SIGNATURE "${_cmakeforge_signature}" CACHE INTERNAL "CMakeForge compiler and CPU identity")
+    unset(_cmakeforge_compiler)
+    unset(_cmakeforge_compiler_time)
+    unset(_cmakeforge_compiler_size)
+    unset(_cmakeforge_signature)
+endif()
+unset(_cmakeforge_try_compile)
+unset(_cmakeforge_installation_identity)
+
+)cmake";
+            }
+            output << "set(CMAKE_C_FLAGS_INIT\n"
                    << "    \"${TARGET_FLAGS} -Wall -ffunction-sections -fdata-sections -fstack-usage\")\n"
                    << "set(CMAKE_CXX_FLAGS_INIT\n"
                    << "    \"${TARGET_FLAGS} -Wall -ffunction-sections -fdata-sections -fstack-usage -fno-exceptions -fno-rtti -fno-threadsafe-statics\")\n"
@@ -439,10 +483,10 @@ namespace xtoolbox::cmakeforge
             return output.str();
         }
 
-        std::string BuildCMakePresets(BuildSystem build_system, const ResolvedArmToolchain& toolchain)
+        std::string BuildCMakePresets(BuildSystem build_system, const ResolvedArmToolchain& toolchain, bool legacy = false)
         {
             // Keep schema version 3 compatible with the generated CMake 3.22 minimum.
-            // Separate Make's build tree from existing Ninja caches when switching tools.
+            // Keep intermediate files separate from firmware; incompatible cache reuse is rejected.
             const bool use_make = build_system == BuildSystem::Make;
             // One table keeps configure presets, build presets and compiler flags aligned.
             std::ostringstream output;
@@ -459,12 +503,13 @@ namespace xtoolbox::cmakeforge
             "generator": ")"
                    << (use_make ? "MinGW Makefiles" : "Ninja") << R"(",
             "binaryDir": "${sourceDir}/build/)"
-                   << (toolchain.cache_key.empty() ? (use_make ? "make/" : "") : toolchain.cache_key + (use_make ? "/make/" : "/ninja/")) << R"(${presetName}",
+                   << (legacy ? (toolchain.cache_key.empty() ? (use_make ? "make/" : "") : toolchain.cache_key + (use_make ? "/make/" : "/ninja/")) : ".cache/") << R"(${presetName}",
             "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
             "cacheVariables": {
-                "CMAKE_EXPORT_COMPILE_COMMANDS": true
-            }
-        })";
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true)";
+            if (!legacy)
+                output << ",\n                \"CMAKE_RUNTIME_OUTPUT_DIRECTORY\": \"${sourceDir}/build/${presetName}\"";
+            output << "\n            }\n        }";
             for (const auto& preset : OptimizationPresets)
             {
                 output << ",\n        {\n"
@@ -658,7 +703,7 @@ namespace xtoolbox::cmakeforge
         std::string BuildEmbeddedCMakeLists(
             const std::filesystem::path& project_root,
             const ProjectScan& scan,
-            const EnvironmentGenerationOptions& options)
+            const EnvironmentGenerationOptions& options, bool legacy = false)
         {
             // Emit explicit paths instead of GLOB expressions so configuration remains
             // deterministic and the generated file documents the exact scan result.
@@ -712,7 +757,8 @@ namespace xtoolbox::cmakeforge
                        << linker_script << "\")\n"
                        << "target_link_options(${CMAKE_PROJECT_NAME} PRIVATE\n"
                        << "    \"-T${EMBEDDED_LINKER_SCRIPT}\"\n"
-                       << "    \"-Wl,-Map=${CMAKE_PROJECT_NAME}.map\"\n"
+                       << (legacy ? "    \"-Wl,-Map=${CMAKE_PROJECT_NAME}.map\"\n" :
+                           "    \"-Wl,-Map=$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/${CMAKE_PROJECT_NAME}.map\"\n")
                        << ")\n"
                        << "set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY\n"
                        << "    LINK_DEPENDS \"${EMBEDDED_LINKER_SCRIPT}\")\n";
@@ -1066,11 +1112,11 @@ namespace xtoolbox::cmakeforge
         const auto root_cmake = BuildRootCMakeLists(options);
         const auto toolchain = BuildToolchainFile(options, debug_info, selected_toolchain);
         const auto embedded = BuildEmbeddedCMakeLists(project_root, scan, options);
-        add("CMakeLists.txt", BuildManagedRoot(root_cmake, project_root), root_cmake);
+        add("CMakeLists.txt", BuildManagedRoot(root_cmake, project_root), BuildRootCMakeLists(options, true));
         const auto presets = BuildCMakePresets(options.build_system, selected_toolchain);
-        add("CMakePresets.json", presets, presets);
-        add("cmake/gcc-arm-none-eabi.cmake", ManagedBlock("toolchain", toolchain), toolchain);
-        add("cmake/embedded/CMakeLists.txt", ManagedBlock("scanned-environment", embedded), embedded);
+        add("CMakePresets.json", presets, BuildCMakePresets(options.build_system, selected_toolchain, true));
+        add("cmake/gcc-arm-none-eabi.cmake", ManagedBlock("toolchain", toolchain), BuildToolchainFile(options, debug_info, selected_toolchain, true));
+        add("cmake/embedded/CMakeLists.txt", ManagedBlock("scanned-environment", embedded), BuildEmbeddedCMakeLists(project_root, scan, options, true));
         if (options.generate_vscode_files)
         {
             if (options.vscode_intellisense_provider == VsCodeIntelliSenseProvider::Clangd)

@@ -4,18 +4,22 @@
  * 组合工程扫描、工具链选择和调试配置，持久化与生成逻辑由独立模块提供。
  */
 #include "cmakeforge_window.h"
+#include "text_diff_view.h"
 #include "../application/cmakeforge_settings.h"
 #include "../generation/environment_scaffold.h"
 #include "../platform/file_dialog.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
 
 #include <Windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <string>
 #include <utility>
@@ -193,6 +197,86 @@ namespace xtoolbox::cmakeforge
 
         // Runtime state for the window. scan_root is populated only after scan_root_text
         // has passed validation, preventing generation against a partial typed path.
+        struct ReviewWindowState
+        {
+            bool maximized = false;
+            bool resize_pending = false;
+            ImVec2 restore_pos;
+            ImVec2 restore_size;
+            ImVec2 target_pos;
+            ImVec2 target_size;
+        };
+
+        void DrawReviewMaximizeButton(ReviewWindowState& state)
+        {
+            // ImGui owns this title bar, including when a platform window is created.
+            // Use its title-bar hit testing instead of adding a second native frame.
+            ImGuiWindow* window = ImGui::GetCurrentWindow();
+            const auto& style = ImGui::GetStyle();
+            const float size = ImGui::GetFontSize();
+            const ImRect title = window->TitleBarRect();
+            const ImVec2 pos(title.Max.x - style.FramePadding.x - size * 2 - style.ItemInnerSpacing.x,
+                title.Min.y + style.FramePadding.y);
+            const ImRect bounds(pos, ImVec2(pos.x + size, pos.y + size));
+            const ImGuiID id = window->GetID("##review-maximize");
+            const auto different = [](ImVec2 a, ImVec2 b)
+            {
+                return std::abs(a.x - b.x) > 2.0f || std::abs(a.y - b.y) > 2.0f;
+            };
+            if (state.maximized && (different(window->Pos, state.target_pos) ||
+                different(window->Size, state.target_size))) state.maximized = false;
+
+            ImGui::PushClipRect(title.Min, title.Max, false);
+            bool hovered = false, held = false;
+            bool pressed = false;
+            if (ImGui::ItemAdd(bounds, id)) pressed = ImGui::ButtonBehavior(bounds, id, &hovered, &held);
+            if (hovered || held)
+                window->DrawList->AddRectFilled(bounds.Min, bounds.Max,
+                    ImGui::GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered));
+            ImGui::RenderNavCursor(bounds, id, ImGuiNavRenderCursorFlags_Compact);
+            const auto color = ImGui::GetColorU32(ImGuiCol_Text);
+            const float inset = size * 0.22f;
+            ImVec2 top(pos.x + inset, pos.y + inset);
+            ImVec2 bottom(pos.x + size - inset, pos.y + size - inset);
+            if (state.maximized)
+            {
+                const float offset = size * 0.16f;
+                window->DrawList->AddRect(ImVec2(top.x + offset, top.y), ImVec2(bottom.x, bottom.y - offset), color);
+                top.y += offset;
+                bottom.x -= offset;
+                window->DrawList->AddRectFilled(top, bottom, ImGui::GetColorU32(ImGuiCol_TitleBgActive));
+            }
+            window->DrawList->AddRect(top, bottom, color);
+            ImGui::PopClipRect();
+            if (hovered) ImGui::SetTooltip(state.maximized ? "还原窗口" : "最大化窗口");
+            if (!pressed) return;
+
+            if (state.maximized)
+            {
+                state.target_pos = state.restore_pos;
+                state.target_size = state.restore_size;
+            }
+            else
+            {
+                state.restore_pos = window->Pos;
+                state.restore_size = window->Size;
+                const auto& monitors = ImGui::GetPlatformIO().Monitors;
+                const int monitor = window->Viewport->PlatformMonitor;
+                if (monitor >= 0 && monitor < monitors.Size)
+                {
+                    state.target_pos = monitors[monitor].WorkPos;
+                    state.target_size = monitors[monitor].WorkSize;
+                }
+                else
+                {
+                    state.target_pos = ImGui::GetMainViewport()->WorkPos;
+                    state.target_size = ImGui::GetMainViewport()->WorkSize;
+                }
+            }
+            state.maximized = !state.maximized;
+            state.resize_pending = true;
+        }
+
         struct ProjectLocation
         {
             std::filesystem::path scan_root;
@@ -235,6 +319,8 @@ namespace xtoolbox::cmakeforge
             EnvironmentGenerationResult generation_preview;
             int preview_file = 0;
             int preview_scroll_file = -1;
+            TextDiffView preview_diff;
+            ReviewWindowState review_window;
             GeneratedDeletionPlan deletion_preview;
             bool confirm_deletion = false;
             bool dialog_failed = false;
@@ -245,13 +331,39 @@ namespace xtoolbox::cmakeforge
         {
             // Use ImGui's normal platform-window behavior, as in XToolbox. Do not
             // pin the viewport or position: dragging outside creates a native window.
-            ImGui::SetNextWindowSize(ImVec2(980, 680), ImGuiCond_FirstUseEver);
-            if (!ImGui::BeginPopupModal("检查生成变更", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+            ImGui::SetNextWindowSize(ImVec2(1180, 860), ImGuiCond_FirstUseEver);
+            auto& window_state = location.review_window;
+            if (window_state.resize_pending)
+            {
+                ImGui::SetNextWindowPos(window_state.target_pos);
+                ImGui::SetNextWindowSize(window_state.target_size);
+                window_state.resize_pending = false;
+            }
+            ImGui::SetNextWindowSizeConstraints(ImVec2(680, 520),
+                ImVec2((std::numeric_limits<float>::max)(), (std::numeric_limits<float>::max)()));
+            // ImGui's close button also handles Alt+F4 on a detached viewport.
+            // Closing the preview never enters the ApplyEnvironment path.
+            bool open = true;
+            if (!ImGui::BeginPopupModal("检查生成变更", &open, ImGuiWindowFlags_NoSavedSettings)) return;
+            DrawReviewMaximizeButton(window_state);
             auto& preview = location.generation_preview;
             // Keep explanations/choices scrollable while apply/cancel remain visible.
-            ImGui::BeginChild("review-content", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 4.0f));
-            ImGui::TextWrapped("生成位置：%s", preview.plan.project_root.u8string().c_str());
-            ImGui::TextWrapped("保留原文件中的手写内容，更新其余生成内容。存在重叠时可选择保留手写修改；无法安全识别的内容需要先手工检查。");
+            ImGui::BeginChild("review-content", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2.5f));
+            auto& diff_view = location.preview_diff;
+            const auto continue_toolbar = [](const char* label)
+            {
+                const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2 +
+                    ImGui::GetStyle().ItemSpacing.x;
+                if (ImGui::GetItemRectMax().x + width < right) ImGui::SameLine();
+            };
+            if (!diff_view.enlarge)
+            {
+                ImGui::TextWrapped("生成位置：%s", preview.plan.project_root.u8string().c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("保留原文件中的手写内容，更新其余生成内容。\n存在重叠时可选择保留手写修改；无法安全识别的内容需要先手工检查。");
+            }
+            if (ImGui::Button(diff_view.enlarge ? "恢复文件列表" : "展开对比区域"))
+                diff_view.enlarge = !diff_view.enlarge;
             const auto is_unresolved = [](const GeneratedFileUpdate& file)
             {
                 return (!file.conflict.empty() && file.resolution == GenerationResolution::Automatic) ||
@@ -262,8 +374,9 @@ namespace xtoolbox::cmakeforge
                 return static_cast<int>(std::count_if(preview.plan.files.begin(), preview.plan.files.end(), is_unresolved));
             };
             const int pending = pending_count();
+            continue_toolbar("未解决冲突：000 个");
             ImGui::Text("未解决冲突：%d 个", pending);
-            ImGui::SameLine();
+            continue_toolbar("定位下一个冲突");
             ImGui::BeginDisabled(pending == 0);
             if (ImGui::Button("定位下一个冲突"))
             {
@@ -278,34 +391,44 @@ namespace xtoolbox::cmakeforge
                     }
                 }
             }
-            ImGui::SameLine();
+            continue_toolbar("合并并保留所有可识别的手写修改");
             if (ImGui::Button("合并并保留所有可识别的手写修改"))
             {
                 for (auto& file : preview.plan.files)
                     if (is_unresolved(file) && file.can_keep_edits) file.resolution = GenerationResolution::KeepEdits;
             }
             ImGui::EndDisabled();
-            ImGui::BeginChild("file-list", ImVec2(0, 170), ImGuiChildFlags_Borders);
-            for (std::size_t i = 0; i < preview.plan.files.size(); ++i)
+            if (!diff_view.enlarge)
             {
-                auto& file = preview.plan.files[i];
-                ImGui::PushID(static_cast<int>(i));
-                const char* status = file.resolution == GenerationResolution::KeepEdits ? "合并并保留手写" :
-                    (file.resolution == GenerationResolution::UseGenerated ? "重新生成" :
-                    (!file.conflict.empty() ? "待处理冲突" :
-                    (file.keep_absent ? "保留删除" : (!file.existed ? "新增" :
-                        (file.before == file.after ? "保留" : "更新")))));
-                const std::string label = std::string("[") + status + "] " + file.relative_path;
-                if (ImGui::Selectable(label.c_str(), location.preview_file == static_cast<int>(i)))
-                    location.preview_file = static_cast<int>(i);
-                if (location.preview_scroll_file == static_cast<int>(i))
+                const float list_height = (std::clamp)(diff_view.list_height, 60.0f,
+                    (std::max)(60.0f, ImGui::GetContentRegionAvail().y * 0.4f));
+                ImGui::BeginChild("file-list", ImVec2(0, list_height), ImGuiChildFlags_Borders);
+                for (std::size_t i = 0; i < preview.plan.files.size(); ++i)
                 {
-                    ImGui::SetScrollHereY(0.5f);
-                    location.preview_scroll_file = -1;
+                    auto& file = preview.plan.files[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    const char* status = file.resolution == GenerationResolution::KeepEdits ? "合并并保留手写" :
+                        (file.resolution == GenerationResolution::UseGenerated ? "重新生成" :
+                        (!file.conflict.empty() ? "待处理冲突" :
+                        (file.keep_absent ? "保留删除" : (!file.existed ? "新增" :
+                            (file.before == file.after ? "保留" : "更新")))));
+                    const std::string label = std::string("[") + status + "] " + file.relative_path;
+                    if (ImGui::Selectable(label.c_str(), location.preview_file == static_cast<int>(i)))
+                        location.preview_file = static_cast<int>(i);
+                    if (location.preview_scroll_file == static_cast<int>(i))
+                    {
+                        ImGui::SetScrollHereY(0.5f);
+                        location.preview_scroll_file = -1;
+                    }
+                    ImGui::PopID();
                 }
-                ImGui::PopID();
+                ImGui::EndChild();
+                ImGui::InvisibleButton("##diff-list-splitter", ImVec2(ImGui::GetContentRegionAvail().x, 6.0f));
+                if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                if (ImGui::IsItemActive()) diff_view.list_height = (std::max)(60.0f, list_height + ImGui::GetIO().MouseDelta.y);
+                ImGui::GetWindowDrawList()->AddLine(ImGui::GetItemRectMin(),
+                    ImVec2(ImGui::GetItemRectMax().x, ImGui::GetItemRectMin().y), ImGui::GetColorU32(ImGuiCol_Border));
             }
-            ImGui::EndChild();
             if (!preview.plan.files.empty())
             {
                 auto& file = preview.plan.files[static_cast<std::size_t>(location.preview_file)];
@@ -327,14 +450,14 @@ namespace xtoolbox::cmakeforge
                 std::string proposed = file.resolution == GenerationResolution::KeepEdits ?
                     (file.can_keep_edits ? file.kept_edits : file.before) :
                     (file.resolution == GenerationResolution::UseGenerated || !file.conflict.empty() ? file.generated : file.after);
-                ImGui::TextUnformatted("当前文件（左） / 合并结果或待审候选（右）");
-                const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
-                // The outer child scrolls at small sizes; footer controls stay outside it.
-                const float editor_height = (std::max)(80.0f,
-                    ImGui::GetContentRegionAvail().y - ImGui::GetStyle().ItemSpacing.y);
-                ImGui::InputTextMultiline("##before", &file.before, ImVec2(width, editor_height), ImGuiInputTextFlags_ReadOnly);
-                ImGui::SameLine();
-                ImGui::InputTextMultiline("##after", &proposed, ImVec2(width, editor_height), ImGuiInputTextFlags_ReadOnly);
+                const char* right_label = "准备写入的内容（右）";
+                if (is_unresolved(file)) right_label = file.resolution == GenerationResolution::KeepEdits ?
+                    "当前内容：尚无法安全合并（右）" : "生成候选：冲突尚未解决（右）";
+                else if ((file.keep_absent && file.resolution == GenerationResolution::Automatic) ||
+                    (!file.existed && file.resolution == GenerationResolution::KeepEdits))
+                    right_label = "保留删除状态：不写入此文件（右）";
+                DrawTextDiff(diff_view, preview.plan.project_root.u8string() + "/" + file.relative_path,
+                    file.before, proposed, right_label);
             }
             ImGui::EndChild();
             // Recompute after this frame's choices, so the apply button reflects them immediately.
@@ -1193,7 +1316,7 @@ namespace xtoolbox::cmakeforge
                 ImGui::TextWrapped("%s", location.toolchain_version.c_str());
             if (!location.toolchain_error.empty())
                 ImGui::TextWrapped("工具链不可用：%s", location.toolchain_error.c_str());
-            ImGui::TextWrapped("编译、GDB 和 clangd 统一使用此安装。切换工具链后重新生成配置，构建目录自动隔离。");
+            ImGui::TextWrapped("编译、GDB 和 clangd 统一使用此安装。切换工具链后重新生成；若配置提示缓存不兼容，请清理对应预设的中间目录后重新配置。");
 
             ImGui::TextUnformatted("构建工具");
             ImGui::SetNextItemWidth(-1.0f);
@@ -1205,7 +1328,7 @@ namespace xtoolbox::cmakeforge
             ImGui::TextWrapped(location.build_system_index == 0
                 ? "CMake → Ninja → ARM 编译、链接。需要 ninja 位于 PATH。"
                 : "CMake → Make → ARM 编译、链接。需要 mingw32-make 位于 PATH。");
-            ImGui::TextWrapped("切换后重新生成配置；两种构建工具使用独立目录。");
+            ImGui::TextWrapped("固件：build/<预设名>；中间文件：build/.cache/<预设名>。切换 Ninja/Make 后需清理对应中间目录再配置，保留固件和手写配置。");
 
             // The debug choice belongs to the target project, not the last global UI session.
             if (location.debug_settings_root != location.scan_root)
